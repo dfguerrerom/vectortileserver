@@ -56,6 +56,52 @@ def test_a_range_starting_past_the_end_is_not_satisfiable(tile_url, data_source)
     assert response.status_code == 416
 
 
+def test_a_416_tells_the_client_the_complete_length(tile_url, data_source):
+    size = data_source.stat().st_size
+
+    response = httpx.get(tile_url, headers={"range": f"bytes={size}-"})
+
+    assert response.status_code == 416
+    assert response.headers["content-range"] == f"bytes */{size}"
+
+
+def test_a_suffix_range_returns_the_last_bytes(tile_url, data_source):
+    data = data_source.read_bytes()
+    size = len(data)
+
+    response = httpx.get(tile_url, headers={"range": "bytes=-16"})
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == f"bytes {size - 16}-{size - 1}/{size}"
+    assert response.content == data[-16:]
+
+
+def test_a_suffix_longer_than_the_file_returns_all_of_it(tile_url, data_source):
+    data = data_source.read_bytes()
+    size = len(data)
+
+    response = httpx.get(tile_url, headers={"range": f"bytes=-{size + 100}"})
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == f"bytes 0-{size - 1}/{size}"
+    assert response.content == data
+
+
+def test_an_empty_suffix_is_not_satisfiable(tile_url, data_source):
+    size = data_source.stat().st_size
+
+    response = httpx.get(tile_url, headers={"range": "bytes=-0"})
+
+    assert response.status_code == 416
+    assert response.headers["content-range"] == f"bytes */{size}"
+
+
+def test_a_range_ending_before_it_starts_is_rejected(tile_url):
+    response = httpx.get(tile_url, headers={"range": "bytes=10-5"})
+
+    assert response.status_code == 400
+
+
 def test_a_path_outside_the_allowed_directories_is_refused(tile_url):
     response = httpx.get(tile_url.split("?")[0], params={"filePath": "/etc/passwd"})
 
