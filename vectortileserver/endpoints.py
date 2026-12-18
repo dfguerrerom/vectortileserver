@@ -45,6 +45,10 @@ def _file_iterator(path: Path, start: int, length: int, chunk_size: int = 8192) 
 # enough to reason about.
 _ALLOWED_SUFFIXES = frozenset({".pmtiles"})
 
+# One range-spec: `first-last`, `first-` or the suffix form `-N` (RFC 9110
+# §14.1.1). A multi-range request is answered with its first range only.
+_RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
+
 
 def _validate_file_path(file_path: Path, tile_server_instance: "TileServer") -> Optional[str]:
     """
@@ -101,20 +105,30 @@ async def pmtiles_endpoint(request: Request, tile_server_instance: "TileServer")
             filename=str(file_path.name),
         )
 
-    range_match = re.match(r"bytes=(\d+)-(\d*)", range_header)
-    if not range_match:
+    range_match = _RANGE_RE.match(range_header)
+    first, last = range_match.groups() if range_match else ("", "")
+    if not first and not last:
+        return PlainTextResponse("Invalid Range header", status_code=400)
+    if first and last and int(last) < int(first):
         return PlainTextResponse("Invalid Range header", status_code=400)
 
-    start = int(range_match.group(1))
-    end_str = range_match.group(2)
-    end = int(end_str) if end_str else file_size - 1
+    if first:
+        start = int(first)
+        end = min(int(last), file_size - 1) if last else file_size - 1
+    else:
+        # A suffix range (`bytes=-N`) asks for the last N bytes. `bytes=-0`
+        # lands on start == file_size, which RFC 9110 makes unsatisfiable.
+        start = max(file_size - int(last), 0)
+        end = file_size - 1
 
     logger.debug(f"Range request: {start}-{end}")
 
     if start >= file_size:
-        return PlainTextResponse("Requested Range Not Satisfiable", status_code=416)
-    if end >= file_size:
-        end = file_size - 1
+        return PlainTextResponse(
+            "Requested Range Not Satisfiable",
+            status_code=416,
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
 
     length = end - start + 1
 
