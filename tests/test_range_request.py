@@ -102,6 +102,44 @@ def test_a_range_ending_before_it_starts_is_rejected(tile_url):
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize("range_header", ["bytes=0-10x", "bytes = 0-10"])
+def test_a_malformed_range_is_rejected(tile_url, range_header):
+    response = httpx.get(tile_url, headers={"range": range_header})
+
+    assert response.status_code == 400
+
+
+def test_the_range_unit_is_case_insensitive(tile_url, data_source):
+    size = data_source.stat().st_size
+
+    response = httpx.get(tile_url, headers={"range": "Bytes=0-10"})
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == f"bytes 0-10/{size}"
+
+
+def test_a_range_in_an_unknown_unit_is_ignored(tile_url, data_source):
+    """RFC 9110 §14.2: an origin server MUST ignore a range unit it doesn't understand."""
+    response = httpx.get(tile_url, headers={"range": "items=0-5"})
+
+    assert response.status_code == 200
+    assert "content-range" not in response.headers
+    assert response.headers["accept-ranges"] == "bytes"
+    assert response.content == data_source.read_bytes()
+
+
+@pytest.mark.parametrize("range_header", ["bytes=0-10,20-30", "bytes=0-10, 20-30"])
+def test_a_multi_range_request_gets_its_first_range(tile_url, data_source, range_header):
+    """RFC 9110 §15.3.7 lets a 206 carry a subset of the requested ranges."""
+    data = data_source.read_bytes()
+
+    response = httpx.get(tile_url, headers={"range": range_header})
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == f"bytes 0-10/{len(data)}"
+    assert response.content == data[:11]
+
+
 def test_a_path_outside_the_allowed_directories_is_refused(tile_url):
     response = httpx.get(tile_url.split("?")[0], params={"filePath": "/etc/passwd"})
 

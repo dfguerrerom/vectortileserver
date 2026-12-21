@@ -45,9 +45,14 @@ def _file_iterator(path: Path, start: int, length: int, chunk_size: int = 8192) 
 # enough to reason about.
 _ALLOWED_SUFFIXES = frozenset({".pmtiles"})
 
-# One range-spec: `first-last`, `first-` or the suffix form `-N` (RFC 9110
-# §14.1.1). A multi-range request is answered with its first range only.
-_RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
+# A ranges-specifier is `unit=range-set`, and unit names are case-insensitive
+# (RFC 9110 §14.1).
+_RANGES_SPECIFIER_RE = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+)=(.*)")
+
+# The first byte range-spec: `first-last`, `first-` or the suffix form `-N`
+# (RFC 9110 §14.1.2). A multi-range request is answered with its first range
+# only, which a 206 may do (§15.3.7).
+_FIRST_BYTE_RANGE_RE = re.compile(r"(\d*)-(\d*)(?:[ \t]*,.*)?")
 
 
 def _validate_file_path(file_path: Path, tile_server_instance: "TileServer") -> Optional[str]:
@@ -105,7 +110,22 @@ async def pmtiles_endpoint(request: Request, tile_server_instance: "TileServer")
             filename=str(file_path.name),
         )
 
-    range_match = _RANGE_RE.match(range_header)
+    specifier = _RANGES_SPECIFIER_RE.fullmatch(range_header)
+    if specifier is None:
+        return PlainTextResponse("Invalid Range header", status_code=400)
+
+    unit, range_set = specifier.groups()
+    if unit.lower() != "bytes":
+        # RFC 9110 §14.2: an origin server MUST ignore a unit it doesn't know.
+        # Not FileResponse: recent Starlette applies Range there itself and
+        # answers other units with 400.
+        return StreamingResponse(
+            _file_iterator(file_path, 0, file_size),
+            headers={"Accept-Ranges": "bytes", "Content-Length": str(file_size)},
+            media_type="application/octet-stream",
+        )
+
+    range_match = _FIRST_BYTE_RANGE_RE.fullmatch(range_set)
     first, last = range_match.groups() if range_match else ("", "")
     if not first and not last:
         return PlainTextResponse("Invalid Range header", status_code=400)
